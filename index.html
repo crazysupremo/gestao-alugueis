@@ -707,6 +707,7 @@
   .z-mini .z-kpi{padding:12px 14px;} .z-mini .z-kpi-v{font-size:19px;}
   .z-dr-acts{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 18px;}
   .z-sec{font-size:11px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;color:#94A3B8;margin:22px 0 8px;}
+  .z-code{background:#F1F3F9;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--ink-soft);line-height:1.6;}
   .z-kv{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #F0F2F7;font-size:13.5px;} .z-kv span:first-child{color:var(--ink-soft);}
 </style>
 </head>
@@ -4220,7 +4221,7 @@ function renderHoras(main){
   const falta = Math.max(0, devido - pago), pct = devido > 0 ? Math.min(100, Math.round(pago/devido*100)) : 0;
 
   let html = cabecalhoPagina('Horas & Pagamentos', `${clienteAtivo ? clienteAtivo.nome : '—'} · pagamento vence dia 10 do mês seguinte`,
-    `<input type="month" class="z-month" value="${mes}" onchange="mudarMesReferencia(this.value)" title="Mês de referência"><button class="z-btn g" onclick="irParaRelatorio()">📊 Gerar relatório</button>`);
+    `<input type="month" class="z-month" value="${mes}" onchange="mudarMesReferencia(this.value)" title="Mês de referência"><button class="z-btn g" onclick="irParaRelatorio()">📊 Gerar relatório</button><button class="z-btn p" onclick="abrirLoteHoras()">⚡ Lançar em lote</button>`);
   html += `<div class="z-grid z-g4">
     ${kpiHTML('⏱️','Horas no mês', horas.toLocaleString('pt-PT') + 'h', nomeMes(mes))}
     ${kpiHTML('💶','Total devido', eur2(devido), '')}
@@ -4256,6 +4257,184 @@ function renderHoras(main){
   }
   html += `<details id="detalheRelatorio" class="z-detalhe"><summary>📊 Relatório de horas e valores (para o contador / folha)</summary>${relat}</details>`;
   main.innerHTML = html;
+}
+
+/* =====================================================================
+   LANÇAMENTO EM LOTE: cole várias linhas (ou um CSV) e lance tudo de uma vez
+   ===================================================================== */
+let loteResultado = null;
+function normTxt(s){ return (s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim(); }
+
+function acharTrabalhadorLote(consulta, empresaHint){
+  const q = normTxt(consulta).split(' ').filter(t => t.length > 1 && !['da','de','do','das','dos'].includes(t));
+  if (q.length === 0) return { erro: 'sem nome' };
+  let melhores = [], melhorPts = 0;
+  trabalhadoresDoClienteAtivo().forEach(t => {
+    const nome = normTxt(t.nome).split(' ');
+    let ok = 0;
+    q.forEach(tok => { if (nome.some(n => n === tok || (tok.length >= 3 && n.startsWith(tok)))) ok++; });
+    if (ok === q.length){
+      const pts = ok * 10 - Math.abs(nome.length - q.length) + (empresaHint && t.empresaId === empresaHint ? 3 : 0);
+      if (pts > melhorPts){ melhorPts = pts; melhores = [t]; } else if (pts === melhorPts){ melhores.push(t); }
+    }
+  });
+  if (melhores.length === 1) return { trab: melhores[0] };
+  if (melhores.length > 1) return { erro: 'nome ambíguo: ' + melhores.slice(0,3).map(t=>t.nome.split(' ').slice(0,2).join(' ')).join(' / ') };
+  return { erro: 'trabalhador não encontrado' };
+}
+
+function parseDataLote(tok, anoPadrao){
+  let m = tok.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return `${m[1]}-${String(m[2]).padStart(2,'0')}-${String(m[3]).padStart(2,'0')}`;
+  m = tok.match(/^(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{2,4}))?$/);
+  if (!m) return null;
+  let ano = m[3] ? Number(m[3]) : anoPadrao; if (ano < 100) ano += 2000;
+  const d = Number(m[1]), mes = Number(m[2]);
+  if (d < 1 || d > 31 || mes < 1 || mes > 12) return null;
+  return `${ano}-${String(mes).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+}
+function diasEntre(a, b, soUteis){
+  const out = []; let d = new Date(a + 'T00:00:00'); const fim = new Date(b + 'T00:00:00');
+  let guard = 0;
+  while (d <= fim && guard++ < 400){
+    const dow = d.getDay();
+    if (!(soUteis && (dow === 0 || dow === 6))) out.push(dataLocalISO(d));
+    d.setDate(d.getDate() + 1);
+  }
+  return out;
+}
+
+function interpretarLinhaLote(linha, opcoes){
+  const original = linha.trim();
+  const anoPadrao = new Date().getFullYear();
+  const empresas = empresasDoClienteAtivo();
+  let campos = original.split(/[;\t]/).map(s=>s.trim()).filter(Boolean);
+  let nomeTxt = '', empresaId = null, horas = null, datas = [];
+  const dateRe = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{4}|\d{1,2}[\/.]\d{1,2}(?:[\/.]\d{2,4})?/g;
+
+  if (campos.length >= 4 || (campos.length === 3 && empresas.some(e => campos.some(c => normTxt(c) === normTxt(e.nome))))){
+    // formato CSV: Nome; Empresa; Data; Horas
+    nomeTxt = campos[0];
+    campos.slice(1).forEach(c => {
+      const emp = empresas.find(e => normTxt(e.nome) === normTxt(c));
+      if (emp){ empresaId = emp.id; return; }
+      if (/^\d+([.,]\d+)?\s*h?$/i.test(c) && !c.match(dateRe)){ horas = Number(c.replace(/h/i,'').replace(',','.')); return; }
+      (c.match(dateRe) || []).forEach(t => datas.push(t));
+    });
+  } else {
+    let resto = original;
+    const hm = resto.match(/(\d+(?:[.,]\d+)?)\s*(?:h|hs|hr|hrs|horas?)\b/i) || resto.match(/[;,\s](\d+(?:[.,]\d+)?)\s*$/);
+    if (hm){ horas = Number(hm[1].replace(',','.')); resto = resto.replace(hm[0], ' '); }
+    (resto.match(dateRe) || []).forEach(t => datas.push(t));
+    nomeTxt = resto.replace(dateRe, ' ').replace(/(?<![a-zA-ZÀ-ÿ])(a|ate|até|de|das|do|dia|dias|ao)(?![a-zA-ZÀ-ÿ])/gi, ' ').replace(/[;,\-–—:]/g, ' ');
+    const emp = empresas.find(e => normTxt(e.nome).length > 2 && normTxt(nomeTxt).includes(normTxt(e.nome)));
+    if (emp){ empresaId = emp.id; nomeTxt = nomeTxt.replace(new RegExp(emp.nome.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'), 'ig'), ' '); }
+  }
+  const r = { linha: original, dias: [], horas: horas, erro: null };
+  if (horas === null || isNaN(horas) || horas <= 0 || horas > 24){ r.erro = 'horas por dia não encontradas'; return r; }
+  const iso = datas.map(t => parseDataLote(t, anoPadrao)).filter(Boolean);
+  if (iso.length === 0){ r.erro = 'data não encontrada'; return r; }
+  const ehIntervalo = iso.length === 2 && /((?<![a-zA-ZÀ-ÿ])(a|ate|até|ao)(?![a-zA-ZÀ-ÿ])|[-–—])/i.test(original.replace(/\d{4}-\d{1,2}-\d{1,2}/g,'#').replace(dateRe, '§').replace(/§\s*[-–—]\s*§/,'§ a §'));
+  if (ehIntervalo){
+    if (iso[1] < iso[0]){ r.erro = 'intervalo de datas invertido'; return r; }
+    r.dias = diasEntre(iso[0], iso[1], opcoes.soUteis);
+  } else { r.dias = iso.slice(); }
+  const ach = acharTrabalhadorLote(nomeTxt, empresaId);
+  if (ach.erro){ r.erro = ach.erro + ` ("${nomeTxt.trim()}")`; return r; }
+  r.trab = ach.trab;
+  r.empresaId = empresaId || ach.trab.empresaId || '';
+  return r;
+}
+
+function abrirLoteHoras(){
+  loteResultado = null;
+  const modalEl = document.getElementById('modalBody');
+  modalEl.className = 'modal modal-cal';
+  modalEl.innerHTML = `
+    <h3>⚡ Lançar horas em lote</h3>
+    <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:10px;">Uma linha por lançamento. Escreva do jeito natural — o sistema reconhece o trabalhador, o período e as horas por dia:</div>
+    <div class="z-code">Bruno; 16/11 a 22/11; 12h<br>Herbert 02/11-07/11 12h<br>Herbert 08/11 8h<br>Lucas, 09/11 até 13/11, 9</div>
+    <textarea id="loteTexto" rows="9" placeholder="Cole aqui as linhas (ou um CSV: Trabalhador;Empresa;Data;Horas)" style="width:100%;padding:12px;border:1px solid var(--line);border-radius:12px;font-family:inherit;font-size:13.5px;margin-top:10px;"></textarea>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0;">
+      <label style="font-size:13px;cursor:pointer;display:flex;gap:6px;align-items:center;"><input type="checkbox" id="loteUteis"> Só seg–sex nos períodos</label>
+      <label class="z-btn g s" style="cursor:pointer;">📎 Carregar arquivo CSV/TXT<input type="file" accept=".csv,.txt" style="display:none" onchange="carregarArquivoLote(this)"></label>
+      <button class="z-btn g s" onclick="organizarLoteComIA()">✨ Organizar texto bagunçado com IA</button>
+    </div>
+    <div id="loteResultado"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn ghost" onclick="analisarLoteHoras()">🔍 Analisar</button>
+      <button class="btn" id="loteBtnLancar" onclick="lancarLoteHoras()" disabled style="opacity:.5">Lançar tudo</button>
+    </div>`;
+  showModal();
+}
+function carregarArquivoLote(inp){
+  const f = inp.files && inp.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    let txt = String(rd.result || '').split(/\r?\n/);
+    if (txt[0] && /trabalhador/i.test(txt[0]) && /data/i.test(txt[0])) txt.shift(); // cabeçalho do CSV
+    document.getElementById('loteTexto').value = txt.join('\n');
+    analisarLoteHoras();
+  };
+  rd.readAsText(f, 'utf-8');
+}
+async function organizarLoteComIA(){
+  const ta = document.getElementById('loteTexto');
+  if (!ta.value.trim()){ alert('Cole primeiro o texto que quer organizar.'); return; }
+  showToast('✨ Organizando com IA…', false, 2500);
+  try {
+    const nomes = trabalhadoresDoClienteAtivo().map(t => t.nome).join('; ');
+    const system = `Você converte textos bagunçados de controle de horas em linhas no formato exato: "Nome do trabalhador; DD/MM a DD/MM; Nh" (ou "Nome; DD/MM; Nh" para um dia só). Use um nome que exista nesta lista: ${nomes}. Ano ${new Date().getFullYear()}. Uma linha por período com o mesmo número de horas por dia. Responda SÓ com as linhas, sem explicação.`;
+    const resp = await callClaude(system, [{ role:'user', content: ta.value }], 1500);
+    if (resp){ ta.value = String(resp).replace(/```/g,'').trim(); analisarLoteHoras(); }
+  } catch(e){ showToast('Não consegui organizar agora. Tente de novo.', true, 3000); }
+}
+function analisarLoteHoras(){
+  const texto = document.getElementById('loteTexto').value;
+  const soUteis = document.getElementById('loteUteis').checked;
+  const linhas = texto.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  const itens = linhas.map(l => interpretarLinhaLote(l, { soUteis }));
+  itens.forEach(it => {
+    if (it.erro) return;
+    const jaTem = (it.trab.horas||[]).filter(h => it.dias.includes(h.data) && empresaIdEntrada(h, it.trab) === (it.empresaId||''));
+    it.substitui = jaTem.length;
+  });
+  loteResultado = itens;
+  const ok = itens.filter(i=>!i.erro), erros = itens.filter(i=>i.erro);
+  const totH = ok.reduce((a,i)=>a + i.dias.length * i.horas, 0);
+  const totV = ok.reduce((a,i)=>a + i.dias.length * i.horas * Number(i.trab.valorHora||0), 0);
+  let html = '';
+  if (itens.length === 0){ html = '<div class="z-empty-s">Cole algumas linhas e clique em Analisar.</div>'; }
+  else {
+    html = `<div class="z-tw" style="max-height:260px;overflow:auto;"><table><thead><tr><th>Trabalhador</th><th>Empresa</th><th>Dias</th><th>Horas/dia</th><th>Total</th><th></th></tr></thead><tbody>` +
+      itens.map(i => i.erro
+        ? `<tr><td colspan="5" style="color:var(--rust);font-size:12.5px;">⚠ ${i.linha}<br><b>${i.erro}</b></td><td></td></tr>`
+        : `<tr><td><b>${i.trab.nome}</b></td><td>${empresaNome(i.empresaId) || '—'}</td><td>${i.dias.length} (${formatDate(i.dias[0])}${i.dias.length>1 ? ' → '+formatDate(i.dias[i.dias.length-1]) : ''})</td><td>${i.horas}h</td><td><b>${i.dias.length * i.horas}h</b></td><td>${i.substitui ? `<span class="z-pill warn">substitui ${i.substitui}</span>` : '<span class="z-pill ok">novo</span>'}</td></tr>`).join('') +
+      `</tbody></table></div>
+      <div style="margin-top:10px;font-size:13px;">✅ <b>${ok.length}</b> linha(s) ok · ${erros.length ? `<span style="color:var(--rust)">⚠ ${erros.length} com problema (serão ignoradas)</span> · ` : ''}<b>${totH}h</b> no total · <b>${eur2(totV)}</b> a pagar</div>`;
+  }
+  document.getElementById('loteResultado').innerHTML = html;
+  const btn = document.getElementById('loteBtnLancar');
+  btn.disabled = ok.length === 0; btn.style.opacity = ok.length === 0 ? '.5' : '1';
+  btn.textContent = ok.length ? `Lançar tudo (${ok.length})` : 'Lançar tudo';
+}
+function lancarLoteHoras(){
+  if (!loteResultado) return;
+  let dias = 0, trabs = new Set();
+  loteResultado.filter(i => !i.erro).forEach(i => {
+    const t = i.trab; if (!t.horas) t.horas = [];
+    i.dias.forEach(d => {
+      const idx = t.horas.findIndex(h => h.data === d && empresaIdEntrada(h, t) === (i.empresaId||''));
+      const reg = { id: idx >= 0 ? t.horas[idx].id : uid(), data: d, quantidade: i.horas, empresaId: i.empresaId || null, valorHora: Number(t.valorHora||0), origem: 'lote' };
+      if (idx >= 0) t.horas[idx] = reg; else t.horas.push(reg);
+      dias++;
+    });
+    trabs.add(t.id);
+  });
+  persist('trabalhadores');
+  closeModal(); render();
+  showToast(`✓ ${dias} dia(s) lançados para ${trabs.size} trabalhador(es)`, false, 3500);
 }
 
 function gerarRelatorio(){
