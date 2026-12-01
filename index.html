@@ -3720,7 +3720,7 @@ let reportTrabalhadorFiltro = 'todos';
 let reportLang = 'pt';
 // 'empresa' = separado por empresa (pra mandar pra cada empresa conferir horas / fazer fatura)
 // 'trabalhador' = tudo junto por pessoa, somando todas as empresas (pra mandar pro contador fazer a folha)
-let reportAgrupamento = 'empresa';
+let reportAgrupamento = 'totalEmpresa';
 
 const REPORT_I18N = {
   pt: {
@@ -3900,6 +3900,10 @@ function renderHorasLegado(main){
       <label style="display:flex;gap:10px;align-items:flex-start;background:${reportAgrupamento==='trabalhador'?'#DEEDE9':'var(--paper-2)'};border:1.5px solid ${reportAgrupamento==='trabalhador'?'var(--teal)':'var(--line)'};border-radius:10px;padding:12px 14px;cursor:pointer;">
         <input type="radio" name="reportAgrupamentoInput" value="trabalhador" ${reportAgrupamento==='trabalhador'?'checked':''} style="margin-top:3px;">
         <span><b style="font-size:13px;">Junto por trabalhador</b><br><span style="font-size:11.5px;color:var(--ink-soft);">Pra mandar pro contador fazer a folha de pagamento — cada pessoa aparece uma vez só, com todas as horas somadas, mesmo quem trabalhou em mais de uma empresa no período.</span></span>
+      </label>
+      <label style="display:flex;gap:10px;align-items:flex-start;background:${reportAgrupamento==='totalEmpresa'?'#DEEDE9':'var(--paper-2)'};border:1.5px solid ${reportAgrupamento==='totalEmpresa'?'var(--teal)':'var(--line)'};border-radius:10px;padding:12px 14px;cursor:pointer;">
+        <input type="radio" name="reportAgrupamentoInput" value="totalEmpresa" ${reportAgrupamento==='totalEmpresa'?'checked':''} style="margin-top:3px;">
+        <span><b style="font-size:13px;">Só total de horas por empresa</b><br><span style="font-size:11.5px;color:var(--ink-soft);">Mostra apenas o nome da empresa e o total de horas — sem trabalhadores, sem valores.</span></span>
       </label>
     </div>
 
@@ -4244,6 +4248,7 @@ function renderHoras(main){
     });
     html += `<tr class="z-total"><td><b>Total</b></td><td><b>${horas.toLocaleString('pt-PT')}h</b></td><td></td><td><b>${eur2(devido)}</b></td><td><b>${eur2(pago)}</b></td><td></td><td></td></tr></tbody></table></div>`;
   }
+  html += horasEmpresaCardHTML(mes);
   // gerador de relatório (card completo do sistema anterior, agora recolhido)
   const fake = { innerHTML: '' };
   try { renderHorasLegado(fake); } catch(e){ console.warn('relatório', e); }
@@ -4257,6 +4262,51 @@ function renderHoras(main){
   }
   html += `<details id="detalheRelatorio" class="z-detalhe"><summary>📊 Relatório de horas e valores (para o contador / folha)</summary>${relat}</details>`;
   main.innerHTML = html;
+}
+
+/* =====================================================================
+   HORAS POR EMPRESA (cobrança): desconto interno de horas, não aparece na emissão
+   ===================================================================== */
+function horasRealEmpresaNoMes(empId, mes){
+  let tot = 0;
+  trabalhadoresDoClienteAtivo().forEach(t => (t.horas||[]).forEach(h => {
+    if (String(h.data||'').startsWith(mes) && (empresaIdEntrada(h, t) || '') === empId) tot += Number(h.quantidade||0);
+  }));
+  return tot;
+}
+function descontoHorasEmpresa(emp, mes){ return Number(((emp.descontoHoras||{})[mes]) || 0); }
+function horasEmpresaLinhas(mes){
+  return empresasDoClienteAtivo().map(e => {
+    const real = horasRealEmpresaNoMes(e.id, mes), desc = descontoHorasEmpresa(e, mes);
+    return { emp: e, real, desc, liquido: Math.max(0, real - desc) };
+  }).filter(l => l.real > 0 || l.desc > 0);
+}
+function horasEmpresaCardHTML(mes){
+  const ls = horasEmpresaLinhas(mes);
+  if (!ls.length) return '';
+  const fmt = n => n.toLocaleString('pt-PT', {maximumFractionDigits:2});
+  let h = `<div class="z-card" style="margin-top:16px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;"><div><b>🏢 Horas por empresa — ${nomeMes(mes)}</b><div style="font-size:12px;color:var(--ink-soft);">Desconto só para controle interno: não aparece na emissão.</div></div><button class="z-btn p s" onclick="emitirHorasEmpresas('${mes}')">🖨️ Emitir horas por empresa</button></div>`;
+  h += `<div class="z-tw"><table><thead><tr><th>Empresa</th><th>Horas lançadas</th><th>Descontar (h)</th><th>Horas a emitir</th></tr></thead><tbody>`;
+  ls.forEach(l => {
+    h += `<tr><td><b>${l.emp.nome}</b></td><td>${fmt(l.real)}h</td><td><input class="z-rate" type="number" step="0.5" min="0" value="${l.desc || ''}" placeholder="0" onchange="salvarDescontoEmpresa('${l.emp.id}','${mes}',this.value)"></td><td><b>${fmt(l.liquido)}h</b></td></tr>`;
+  });
+  return h + `</tbody></table></div></div>`;
+}
+function salvarDescontoEmpresa(empId, mes, v){
+  const e = state.empresas.find(x => x.id === empId); if (!e) return;
+  const n = Math.max(0, Number(String(v).replace(',','.')) || 0);
+  if (!e.descontoHoras) e.descontoHoras = {};
+  if (n > 0) e.descontoHoras[mes] = n; else delete e.descontoHoras[mes];
+  persist('empresas'); render();
+}
+function emitirHorasEmpresas(mes){
+  const ls = horasEmpresaLinhas(mes).filter(l => l.liquido > 0);
+  const fmt = n => n.toLocaleString('pt-PT', {maximumFractionDigits:2});
+  const linhas = ls.map(l => `<tr><td>${l.emp.nome}</td><td style="text-align:right;">${fmt(l.liquido)}h</td></tr>`).join('');
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><title>Horas ${nomeMes(mes)}</title><style>body{font-family:Arial,sans-serif;padding:32px;color:#1a1d2e}h1{font-size:20px}table{border-collapse:collapse;width:100%;max-width:520px}td,th{border-bottom:1px solid #ddd;padding:10px 6px;text-align:left}th:last-child{text-align:right}</style></head><body><h1>Horas por empresa — ${nomeMes(mes)}</h1><table><thead><tr><th>Empresa</th><th>Horas</th></tr></thead><tbody>${linhas}</tbody></table><script>window.onload=function(){window.print()}<\/script></body></html>`;
+  const w = window.open('', '_blank');
+  if (!w){ showToast('Permita pop-ups para emitir.', true, 3500); return; }
+  w.document.write(doc); w.document.close();
 }
 
 /* =====================================================================
@@ -4622,6 +4672,29 @@ function renderRelatorio(main){
   const start = reportStart, end = reportEnd;
   const T = REPORT_I18N[reportLang] || REPORT_I18N.pt;
   const clienteAtivoNome = (state.clientes.find(c=>c.id===clienteAtivoId)||{}).nome || '';
+
+  if (reportAgrupamento === 'totalEmpresa'){
+    const meses = []; { let d = new Date(start.slice(0,7) + '-01T00:00:00'); const fim = end.slice(0,7);
+      for (let g = 0; g < 36; g++){ const m = dataLocalISO(d).slice(0,7); if (m > fim) break; meses.push(m); d.setMonth(d.getMonth()+1); } }
+    const acc = {};
+    trabalhadoresDoClienteAtivo().forEach(t => horasNoPeriodo(t, start, end).forEach(h => {
+      const eid = empresaIdEntrada(h, t) || '';
+      if (reportEmpresaFiltro !== 'todas' && !reportEmpresaFiltro.includes(eid)) return;
+      if (reportTrabalhadorFiltro !== 'todos' && !reportTrabalhadorFiltro.includes(t.id)) return;
+      acc[eid] = (acc[eid]||0) + Number(h.quantidade||0);
+    }));
+    const fmtH = n => n.toLocaleString('pt-PT', {maximumFractionDigits:2});
+    const rows = Object.keys(acc).map(eid => {
+      const emp = state.empresas.find(e => e.id === eid);
+      const desc = emp ? meses.reduce((a,m)=>a+descontoHorasEmpresa(emp,m),0) : 0;
+      return { nome: (eid && empresaNome(eid)) || 'Sem empresa', h: Math.max(0, acc[eid] - desc) };
+    }).filter(r => r.h > 0).sort((a,b)=>a.nome.localeCompare(b.nome));
+    main.innerHTML = `<div class="topbar no-print"><div><h1>Horas por empresa</h1><div class="subtitle">${T.periodo}: ${formatDate(start)} até ${formatDate(end)}</div></div>
+      <div style="display:flex;gap:8px;"><button class="btn ghost" onclick="view='horas'; render();">← Voltar</button><button class="btn" onclick="window.print()">🖨️ Imprimir / PDF</button></div></div>
+      <div class="report-page"><div class="print-only" style="display:none;"><h1>${clienteAtivoNome} — Horas por empresa</h1><p>${T.periodo}: ${formatDate(start)} até ${formatDate(end)}</p></div>
+      ${rows.length ? `<table style="max-width:520px;"><thead><tr><th>Empresa</th><th style="text-align:right;">Horas</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r.nome}</b></td><td style="text-align:right;">${fmtH(r.h)}h</td></tr>`).join('')}</tbody></table>` : `<div class="empty">${T.semEntradas}</div>`}</div>`;
+    return;
+  }
 
   const modoPorTrabalhador = reportAgrupamento === 'trabalhador';
   let linhas = modoPorTrabalhador
