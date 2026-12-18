@@ -5560,12 +5560,38 @@ function toggleTarefaConcluida(id){
 }
 
 /* ---------------- RELATÓRIO GERAL (empresas + imóveis + trabalhadores) ---------------- */
+let relGeralMostrar = {empresas:true, imoveis:true, trabalhadores:true};
+let relGeralEmpresa = '';
+let relGeralAgrupar = false;
+function relGeralDados(){
+  let empresasCliente = empresasDoClienteAtivo();
+  let trabsCliente = trabalhadoresDoClienteAtivo();
+  const idsEmpresasCliente = new Set(empresasCliente.map(e=>e.id));
+  let imoveisCliente = state.imoveis.filter(im => (idsEmpresasCliente.has(im.empresaId) || im.clienteId === clienteAtivoId));
+  const todasEmpresas = empresasCliente;
+  if (relGeralEmpresa){
+    empresasCliente = empresasCliente.filter(e=>e.id===relGeralEmpresa);
+    trabsCliente = trabsCliente.filter(t=>t.empresaId===relGeralEmpresa);
+    imoveisCliente = imoveisCliente.filter(im=>im.empresaId===relGeralEmpresa);
+  }
+  return {empresasCliente, trabsCliente, imoveisCliente, todasEmpresas};
+}
+function setRelGeral(k, v){
+  if (k==='empresa') relGeralEmpresa = v;
+  else if (k==='agrupar') relGeralAgrupar = !!v;
+  else relGeralMostrar[k] = !!v;
+  render();
+}
+function relGeralSo(k){
+  relGeralMostrar = {empresas:k==='empresas', imoveis:k==='imoveis', trabalhadores:k==='trabalhadores'};
+  render();
+}
+function relGeralTudo(){ relGeralMostrar = {empresas:true, imoveis:true, trabalhadores:true}; render(); }
 function renderRelatorioGeral(main){
   const clienteAtivo = state.clientes.find(c=>c.id===clienteAtivoId);
-  const empresasCliente = empresasDoClienteAtivo();
-  const trabsCliente = trabalhadoresDoClienteAtivo();
-  const idsEmpresasCliente = new Set(empresasCliente.map(e=>e.id));
-  const imoveisCliente = state.imoveis.filter(im => (idsEmpresasCliente.has(im.empresaId) || im.clienteId === clienteAtivoId));
+  const {empresasCliente, trabsCliente, imoveisCliente, todasEmpresas} = relGeralDados();
+  const M = relGeralMostrar;
+  const opcoesEmp = `<option value="">Todas as empresas</option>` + todasEmpresas.map(e=>`<option value="${e.id}" ${e.id===relGeralEmpresa?'selected':''}>${e.nome}</option>`).join('');
 
   let html = `<div class="topbar no-print">
     <div><h1>Relatório Geral</h1><div class="subtitle">${clienteAtivo ? clienteAtivo.nome : '—'} · Empresas, imóveis e trabalhadores — tudo num só documento</div></div>
@@ -5580,12 +5606,31 @@ function renderRelatorioGeral(main){
       Ocultar o nome da empresa no cabeçalho da impressão/PDF (mostra só o nome do cliente)
     </label>
   </div>
+  <div class="no-print card" style="margin-bottom:16px;padding:14px;">
+    <div style="font-weight:600;margin-bottom:8px;">O que emitir?</div>
+    <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:13px;">
+      <label><input type="checkbox" ${M.empresas?'checked':''} onchange="setRelGeral('empresas',this.checked)"> 🏢 Empresas</label>
+      <label><input type="checkbox" ${M.imoveis?'checked':''} onchange="setRelGeral('imoveis',this.checked)"> 🏠 Imóveis / casas</label>
+      <label><input type="checkbox" ${M.trabalhadores?'checked':''} onchange="setRelGeral('trabalhadores',this.checked)"> 👤 Funcionários</label>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
+      <button class="btn ghost" onclick="relGeralSo('empresas')">Só empresas</button>
+      <button class="btn ghost" onclick="relGeralSo('imoveis')">Só casas</button>
+      <button class="btn ghost" onclick="relGeralSo('trabalhadores')">Só funcionários</button>
+      <button class="btn ghost" onclick="relGeralTudo()">Tudo</button>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:12px;font-size:13px;">
+      <label>Empresa: <select onchange="setRelGeral('empresa',this.value)">${opcoesEmp}</select></label>
+      <label><input type="checkbox" ${relGeralAgrupar?'checked':''} onchange="setRelGeral('agrupar',this.checked)"> Funcionários agrupados por empresa</label>
+    </div>
+  </div>
   <div class="print-only" style="display:none;">
-    <h1 style="font-family:'Fraunces',serif;">${clienteAtivo ? clienteAtivo.nome : ''} — Relatório Geral</h1>
+    <h1 style="font-family:'Fraunces',serif;">${clienteAtivo ? clienteAtivo.nome : ''} — Relatório Geral${relGeralEmpresa?' — '+empresaNome(relGeralEmpresa):''}</h1>
     <p>Empresas subcontratadas, imóveis e trabalhadores</p>
   </div>`;
 
   // ---- Seção Empresas ----
+  if (M.empresas){
   html += `<h2 style="font-family:'Fraunces',serif;font-size:19px;margin:26px 0 12px;">🏢 Empresas subcontratadas (${empresasCliente.length})</h2>`;
   if (empresasCliente.length === 0){
     html += `<div class="empty">Nenhuma empresa cadastrada.</div>`;
@@ -5599,7 +5644,9 @@ function renderRelatorioGeral(main){
     html += `</tbody></table>`;
   }
 
+  }
   // ---- Seção Imóveis ----
+  if (M.imoveis){
   html += `<h2 style="font-family:'Fraunces',serif;font-size:19px;margin:26px 0 12px;">🏠 Imóveis (${imoveisCliente.length})</h2>`;
   if (imoveisCliente.length === 0){
     html += `<div class="empty">Nenhum imóvel cadastrado.</div>`;
@@ -5621,14 +5668,15 @@ function renderRelatorioGeral(main){
     html += `</tbody></table>`;
   }
 
+  }
   // ---- Seção Trabalhadores ----
+  if (M.trabalhadores){
   html += `<h2 style="font-family:'Fraunces',serif;font-size:19px;margin:26px 0 12px;">👤 Trabalhadores (${trabsCliente.length})</h2>`;
   if (trabsCliente.length === 0){
     html += `<div class="empty">Nenhum trabalhador cadastrado.</div>`;
   } else {
-    html += `<table><thead><tr><th>Nome</th><th>Cargo</th><th>Empresa</th><th>Imóvel</th><th>Contato</th><th>Valor pago/h</th><th>Valor cobrado/h</th><th>IBAN</th></tr></thead><tbody>`;
-    trabsCliente.forEach(t => {
-      html += `<tr>
+    const trHead = `<table style="margin-bottom:10px;"><thead><tr><th>Nome</th><th>Cargo</th><th>Empresa</th><th>Imóvel</th><th>Contato</th><th>Valor pago/h</th><th>Valor cobrado/h</th><th>IBAN</th></tr></thead><tbody>`;
+    const trRow = t => `<tr>
         <td><b>${t.nome}</b></td>
         <td>${t.cargo||'—'}</td>
         <td>${empresaNome(t.empresaId)||'—'}</td>
@@ -5638,8 +5686,16 @@ function renderRelatorioGeral(main){
         <td>€${Number(t.valorCobrado||0).toLocaleString('pt-PT',{minimumFractionDigits:2,maximumFractionDigits:2})}</td>
         <td style="font-family:'JetBrains Mono';font-size:11px;">${t.iban||'—'}</td>
       </tr>`;
-    });
-    html += `</tbody></table>`;
+    if (relGeralAgrupar){
+      const grupos = {};
+      trabsCliente.forEach(t=>{ const k = empresaNome(t.empresaId)||'Sem empresa'; (grupos[k]=grupos[k]||[]).push(t); });
+      Object.keys(grupos).sort().forEach(k=>{
+        html += `<h3 style="margin:16px 0 6px;font-size:15px;">🏢 ${k} (${grupos[k].length})</h3>` + trHead + grupos[k].map(trRow).join('') + `</tbody></table>`;
+      });
+    } else {
+      html += trHead + trabsCliente.map(trRow).join('') + `</tbody></table>`;
+    }
+  }
   }
 
   html += `<div style="margin-top:18px;font-size:12.5px;color:var(--ink-soft);">Gerado em ${formatDate(dataLocalISO(new Date()))}</div>`;
@@ -5649,29 +5705,33 @@ function renderRelatorioGeral(main){
 
 function exportarCSVRelatorioGeral(){
   const clienteAtivo = state.clientes.find(c=>c.id===clienteAtivoId);
-  const empresasCliente = empresasDoClienteAtivo();
-  const trabsCliente = trabalhadoresDoClienteAtivo();
-  const idsEmpresasCliente = new Set(empresasCliente.map(e=>e.id));
-  const imoveisCliente = state.imoveis.filter(im => (idsEmpresasCliente.has(im.empresaId) || im.clienteId === clienteAtivoId));
+  const {empresasCliente, trabsCliente, imoveisCliente} = relGeralDados();
+  const M = relGeralMostrar;
 
   let csv = 'RELATORIO GERAL\n\n';
+  if (M.empresas){
   csv += 'EMPRESAS\nNome,CIF/NIF,Contato,NumTrabalhadores,NumImoveis\n';
   empresasCliente.forEach(e => {
     const nTrab = trabsCliente.filter(t=>t.empresaId===e.id).length;
     const nImov = imoveisCliente.filter(im=>im.empresaId===e.id).length;
     csv += `"${e.nome}","${e.nif||''}","${e.contato||''}",${nTrab},${nImov}\n`;
   });
+  }
 
+  if (M.imoveis){
   csv += '\nIMOVEIS\nNome,Cidade,Endereco,Empresa,ValorAluguel,DiaVencimento,IBAN,Status\n';
   imoveisCliente.forEach(im => {
     const c = cityMeta(im.cidade);
     csv += `"${im.nome}","${c.label}","${im.endereco||''}","${empresaNome(im.empresaId)||''}",${im.valor||''},${im.diaVencimento||''},"${im.ibanAluguel||''}","${im.status}"\n`;
   });
+  }
 
+  if (M.trabalhadores){
   csv += '\nTRABALHADORES\nNome,Cargo,Empresa,Imovel,Contato,ValorPagoHora,ValorCobradoHora,IBAN\n';
   trabsCliente.forEach(t => {
     csv += `"${t.nome}","${t.cargo||''}","${empresaNome(t.empresaId)||''}","${imovelNome(t.imovelId)}","${t.contato||''}",${t.valorHora||0},${t.valorCobrado||0},"${t.iban||''}"\n`;
   });
+  }
 
   const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
   const url = URL.createObjectURL(blob);
