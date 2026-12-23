@@ -824,6 +824,7 @@
         <span>Pergunta ou peça uma ação</span>
       </div>
     </div>
+    <button onclick="iaConfigurarChaves()" title="Chaves da IA" style="margin-right:6px">🔑</button>
     <button onclick="toggleAIChat()">✕</button>
   </div>
   <div class="ai-panel-body" id="aiPanelBody"></div>
@@ -924,8 +925,8 @@ function dataLocalISO(date){
    Assistente de IA (Gemini) — chat de dúvidas + análise de candidatura
    (usado apenas no modo candidato, ?entrevista=1)
    ========================================================= */
-const GEMINI_API_KEY = "AQ.Ab8RN6Is4bZc9freH1gBWjEbeft9mB6lGxuyqwh3qt6BsIDd_Q";
-const GROQ_API_KEY = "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";
+let GEMINI_API_KEY = (()=>{try{return localStorage.getItem("zv_gemini_key")||"AQ.Ab8RN6Is4bZc9freH1gBWjEbeft9mB6lGxuyqwh3qt6BsIDd_Q"}catch(e){return "AQ.Ab8RN6Is4bZc9freH1gBWjEbeft9mB6lGxuyqwh3qt6BsIDd_Q"}})();
+let GROQ_API_KEY = (()=>{try{return localStorage.getItem("zv_groq_key")||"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"}catch(e){return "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"}})();
 const GROQ_MODEL = "openai/gpt-oss-120b"; // llama-3.3-70b-versatile foi desativado pela Groq (16/08/2026)
 // "gemini-flash-latest" não é um nome de modelo garantido pela Google — trocado pelos nomes
 // reais e atuais (out/2026): 3.8-flash é o modelo estável mais novo, 3.6-flash fica como
@@ -934,6 +935,16 @@ let GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-flash-lates
 const GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 let _iaModelosOk = false;
 // Descobre sozinho quais modelos Gemini a chave realmente tem (evita quebrar quando a Google renomeia/aposenta modelos)
+function iaConfigurarChaves(){
+  const g = prompt('Chave do Gemini (grátis em aistudio.google.com/apikey).\nDeixe vazio para manter a atual:', '');
+  const q = prompt('Chave do Groq (grátis em console.groq.com/keys).\nDeixe vazio para manter a atual:', '');
+  try{
+    if (g && g.trim()){ localStorage.setItem('zv_gemini_key', g.trim()); GEMINI_API_KEY = g.trim(); }
+    if (q && q.trim()){ localStorage.setItem('zv_groq_key', q.trim()); GROQ_API_KEY = q.trim(); }
+  }catch(e){}
+  _iaModelosOk = false;
+  addAIBubble('bot', '🔑 Chaves salvas neste aparelho. Mande uma mensagem para testar.');
+}
 async function iaPrepararModelos(){
   if (_iaModelosOk) return;
   _iaModelosOk = true;
@@ -1837,7 +1848,8 @@ async function sendAIChatMessage(){
   }catch(e){
     console.error(e);
     typingEl.remove();
-    const b = addAIBubble('bot', '⚠️ A IA não respondeu agora (internet ou limite das chaves). Toque em "Tentar de novo".');
+    const chaveRuim = /401|403|API key|Invalid API/i.test(e.message||'');
+    const b = addAIBubble('bot', chaveRuim ? '🔑 As chaves da IA estão inválidas ou vencidas. Toque no botão 🔑 no topo do chat e cole uma chave nova (grátis em aistudio.google.com/apikey ou console.groq.com/keys).' : '⚠️ A IA não respondeu agora (internet ou limite). Toque em "Tentar de novo".');
     const ultimo = aiChatHistory.length && aiChatHistory[aiChatHistory.length-1].role==='user' ? aiChatHistory.pop().content : null;
     if (ultimo){ const rb = document.createElement('button'); rb.textContent='🔄 Tentar de novo'; rb.style.cssText='display:block;margin-top:8px;cursor:pointer;border:1px solid var(--line);background:#EEF;border-radius:10px;padding:6px 12px;font-size:12px;'; rb.onclick=()=>{ b.remove(); document.getElementById('aiInput').value=ultimo; sendAIChatMessage(); }; b.appendChild(rb); }
     window._iaUltimoErro = e.message;
