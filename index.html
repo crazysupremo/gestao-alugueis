@@ -3652,6 +3652,11 @@ function openTrabalhadorForm(id){
     <div class="field"><label>Valor pago ao trabalhador (€/hora)</label><input id="f_valorhora" type="number" step="0.01" value="${item?item.valorHora||'':''}" placeholder="Ex: 8.50"></div>
     <div class="field"><label>Valor cobrado do cliente (€/hora)</label><input id="f_valorcobrado" type="number" step="0.01" value="${item?item.valorCobrado||'':''}" placeholder="Ex: 12.00"></div>
     <div class="field"><label>IBAN</label><input id="f_iban" value="${item?item.iban||'':''}" placeholder="Ex: ES91 2100 0418 4502 0005 1332" style="font-family:'JetBrains Mono';letter-spacing:0.5px;"></div>
+    <div class="field"><label>Situação</label><select id="f_demitido" onchange="document.getElementById('f_datasaida_wrap').style.display=this.value==='sim'?'block':'none'">
+      <option value="nao" ${(!item || !item.demitido) ? 'selected' : ''}>Trabalhando</option>
+      <option value="sim" ${item && item.demitido ? 'selected' : ''}>Demitido / saiu da empresa</option>
+    </select></div>
+    <div class="field" id="f_datasaida_wrap" style="display:${item && item.demitido ? 'block' : 'none'};"><label>Data de saída</label><input id="f_datasaida" type="date" value="${item?item.dataSaida||'':''}"></div>
     <div class="field"><label>Desconto (para o contabilista)</label><select id="f_desconto">
       <option value="normal" ${(!item || !item.desconto || item.desconto==='normal') ? 'selected' : ''}>Normal</option>
       <option value="220" ${item && item.desconto==='220' ? 'selected' : ''}>220</option>
@@ -3679,6 +3684,8 @@ function saveTrabalhador(id){
     valorCobrado: document.getElementById('f_valorcobrado').value || 0,
     iban: document.getElementById('f_iban').value.trim().toUpperCase(),
     desconto: document.getElementById('f_desconto').value || 'normal',
+    demitido: document.getElementById('f_demitido').value === 'sim',
+    dataSaida: document.getElementById('f_demitido').value === 'sim' ? (document.getElementById('f_datasaida').value || '') : '',
     horas: existing ? existing.horas || [] : [],
   };
   if (existing && Number(data.valorHora) !== Number(existing.valorHora||0)) aplicarValorNasHoras(data, data.valorHora);
@@ -5563,6 +5570,7 @@ function toggleTarefaConcluida(id){
 let relGeralMostrar = {empresas:true, imoveis:true, trabalhadores:true};
 let relGeralEmpresa = '';
 let relGeralAgrupar = false;
+let relGeralSituacao = 'todos'; // 'todos' | 'ativos' | 'demitidos'
 function relGeralDados(){
   let empresasCliente = empresasDoClienteAtivo();
   let trabsCliente = trabalhadoresDoClienteAtivo();
@@ -5574,10 +5582,22 @@ function relGeralDados(){
     trabsCliente = trabsCliente.filter(t=>t.empresaId===relGeralEmpresa);
     imoveisCliente = imoveisCliente.filter(im=>im.empresaId===relGeralEmpresa);
   }
+  if (relGeralSituacao === 'ativos') trabsCliente = trabsCliente.filter(t=>!t.demitido);
+  else if (relGeralSituacao === 'demitidos') trabsCliente = trabsCliente.filter(t=>t.demitido);
   return {empresasCliente, trabsCliente, imoveisCliente, todasEmpresas};
 }
+function relGeralSituacaoTxt(t){
+  return t.demitido ? ('Demitido' + (t.dataSaida ? ' em ' + formatDate(t.dataSaida) : '')) : 'Trabalhando';
+}
+function relGeralListaAtivos(){
+  relGeralMostrar = {empresas:false, imoveis:false, trabalhadores:true};
+  relGeralSituacao = 'ativos';
+  relGeralAgrupar = true;
+  render();
+}
 function setRelGeral(k, v){
-  if (k==='empresa') relGeralEmpresa = v;
+  if (k==='situacao') relGeralSituacao = v;
+  else if (k==='empresa') relGeralEmpresa = v;
   else if (k==='agrupar') relGeralAgrupar = !!v;
   else relGeralMostrar[k] = !!v;
   render();
@@ -5618,9 +5638,15 @@ function renderRelatorioGeral(main){
       <button class="btn ghost" onclick="relGeralSo('imoveis')">Só casas</button>
       <button class="btn ghost" onclick="relGeralSo('trabalhadores')">Só funcionários</button>
       <button class="btn ghost" onclick="relGeralTudo()">Tudo</button>
+      <button class="btn" onclick="relGeralListaAtivos()">📋 Lista de quem está trabalhando, por empresa</button>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:12px;font-size:13px;">
       <label>Empresa: <select onchange="setRelGeral('empresa',this.value)">${opcoesEmp}</select></label>
+      <label>Situação: <select onchange="setRelGeral('situacao',this.value)">
+        <option value="todos" ${relGeralSituacao==='todos'?'selected':''}>Todos</option>
+        <option value="ativos" ${relGeralSituacao==='ativos'?'selected':''}>Só trabalhando</option>
+        <option value="demitidos" ${relGeralSituacao==='demitidos'?'selected':''}>Só demitidos</option>
+      </select></label>
       <label><input type="checkbox" ${relGeralAgrupar?'checked':''} onchange="setRelGeral('agrupar',this.checked)"> Funcionários agrupados por empresa</label>
     </div>
   </div>
@@ -5675,7 +5701,7 @@ function renderRelatorioGeral(main){
   if (trabsCliente.length === 0){
     html += `<div class="empty">Nenhum trabalhador cadastrado.</div>`;
   } else {
-    const trHead = `<table style="margin-bottom:10px;"><thead><tr><th>Nome</th><th>Cargo</th><th>Empresa</th><th>Imóvel</th><th>Contato</th><th>Valor pago/h</th><th>Valor cobrado/h</th><th>IBAN</th></tr></thead><tbody>`;
+    const trHead = `<table style="margin-bottom:10px;"><thead><tr><th>Nome</th><th>Cargo</th><th>Empresa</th><th>Imóvel</th><th>Contato</th><th>Valor pago/h</th><th>Valor cobrado/h</th><th>IBAN</th><th>Situação</th></tr></thead><tbody>`;
     const trRow = t => `<tr>
         <td><b>${t.nome}</b></td>
         <td>${t.cargo||'—'}</td>
@@ -5685,6 +5711,7 @@ function renderRelatorioGeral(main){
         <td>€${Number(t.valorHora||0).toLocaleString('pt-PT',{minimumFractionDigits:2,maximumFractionDigits:2})}</td>
         <td>€${Number(t.valorCobrado||0).toLocaleString('pt-PT',{minimumFractionDigits:2,maximumFractionDigits:2})}</td>
         <td style="font-family:'JetBrains Mono';font-size:11px;">${t.iban||'—'}</td>
+        <td>${t.demitido ? '<span style="color:#b3261e;font-weight:600;">'+relGeralSituacaoTxt(t)+'</span>' : 'Trabalhando'}</td>
       </tr>`;
     if (relGeralAgrupar){
       const grupos = {};
@@ -5727,9 +5754,9 @@ function exportarCSVRelatorioGeral(){
   }
 
   if (M.trabalhadores){
-  csv += '\nTRABALHADORES\nNome,Cargo,Empresa,Imovel,Contato,ValorPagoHora,ValorCobradoHora,IBAN\n';
+  csv += '\nTRABALHADORES\nNome,Cargo,Empresa,Imovel,Contato,ValorPagoHora,ValorCobradoHora,IBAN,Situacao\n';
   trabsCliente.forEach(t => {
-    csv += `"${t.nome}","${t.cargo||''}","${empresaNome(t.empresaId)||''}","${imovelNome(t.imovelId)}","${t.contato||''}",${t.valorHora||0},${t.valorCobrado||0},"${t.iban||''}"\n`;
+    csv += `"${t.nome}","${t.cargo||''}","${empresaNome(t.empresaId)||''}","${imovelNome(t.imovelId)}","${t.contato||''}",${t.valorHora||0},${t.valorCobrado||0},"${t.iban||''}","${relGeralSituacaoTxt(t)}"\n`;
   });
   }
 
