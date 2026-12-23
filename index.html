@@ -479,6 +479,9 @@
   .ai-msg.bot{background:#fff;border:1px solid var(--line);align-self:flex-start;border-bottom-left-radius:4px;}
   .ai-msg.user{background:linear-gradient(135deg, var(--teal), var(--teal-dark));color:#fff;align-self:flex-end;border-bottom-right-radius:4px;box-shadow:0 3px 10px rgba(18,56,83,0.25);}
   .ai-msg.action{background:#EAF3EC;border:1px solid #BFE0C8;align-self:flex-start;color:#1C5C34;font-size:12.5px;display:flex;align-items:center;gap:8px;}
+  .ai-msg.bot strong{color:#312E81;}
+  .ai-msg{animation:aiPop .25s ease;}
+  @keyframes aiPop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
   .ai-typing-dots{display:flex;gap:4px;align-self:flex-start;background:#fff;border:1px solid var(--line);padding:12px 16px;border-radius:14px;border-bottom-left-radius:4px;}
   .ai-typing-dots span{width:6px;height:6px;border-radius:50%;background:var(--ink-soft);animation:aiDotBounce 1.2s ease-in-out infinite;}
   .ai-typing-dots span:nth-child(2){animation-delay:.15s;}
@@ -927,7 +930,40 @@ const GROQ_MODEL = "openai/gpt-oss-120b"; // llama-3.3-70b-versatile foi desativ
 // "gemini-flash-latest" não é um nome de modelo garantido pela Google — trocado pelos nomes
 // reais e atuais (out/2026): 3.8-flash é o modelo estável mais novo, 3.6-flash fica como
 // reserva (ainda funciona, só sai de linha em 19/11/2026).
-const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash"];
+let GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-flash-latest", "gemini-2.5-flash"];
+const GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+let _iaModelosOk = false;
+// Descobre sozinho quais modelos Gemini a chave realmente tem (evita quebrar quando a Google renomeia/aposenta modelos)
+async function iaPrepararModelos(){
+  if (_iaModelosOk) return;
+  _iaModelosOk = true;
+  try{
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', { headers: { 'x-goog-api-key': GEMINI_API_KEY } });
+    if (!r.ok) return;
+    const d = await r.json();
+    const achados = (d.models||[])
+      .filter(m => (m.supportedGenerationMethods||[]).includes('generateContent') && /flash/.test(m.name) && !/image|tts|live|audio|lite|thinking|exp|preview/.test(m.name))
+      .map(m => m.name.replace('models/',''))
+      .sort().reverse();
+    if (achados.length) GEMINI_MODELS = [...new Set([...achados.slice(0,3), ...GEMINI_MODELS])];
+  }catch(e){ console.warn('listar modelos falhou', e); }
+}
+async function groqPost(extra){
+  let ultimo = null;
+  for (const model of GROQ_MODELS){
+    try{
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${GROQ_API_KEY}` },
+        body: JSON.stringify({ model, ...extra }),
+      });
+      if (res.ok) return await res.json();
+      const t = await res.text().catch(()=> '');
+      ultimo = new Error(`[groq/${model}] HTTP ${res.status} — ${t.slice(0,120)}`);
+    }catch(e){ ultimo = e; }
+  }
+  throw ultimo || new Error('groq indisponível');
+}
 
 async function tentarChamadaGemini(model, authMode, body){
   const base = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -950,16 +986,7 @@ async function callGroqTexto(system, messages, maxTokens){
     { role: 'system', content: system },
     ...messages.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })),
   ];
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${GROQ_API_KEY}` },
-    body: JSON.stringify({ model: GROQ_MODEL, messages: oaMessages, max_tokens: maxTokens || 800 }),
-  });
-  if (!res.ok){
-    const errText = await res.text().catch(()=> '');
-    throw new Error(`[groq] HTTP ${res.status} — ${errText.slice(0,150)}`);
-  }
-  const data = await res.json();
+  const data = await groqPost({ messages: oaMessages, max_tokens: maxTokens || 800 });
   return data?.choices?.[0]?.message?.content || '';
 }
 
@@ -972,24 +999,16 @@ async function callGroqComFerramentas(system, messages, maxTokens){
     type: 'function',
     function: { name: f.name, description: f.description, parameters: f.parameters },
   }));
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${GROQ_API_KEY}` },
-    body: JSON.stringify({ model: GROQ_MODEL, messages: oaMessages, tools, max_tokens: maxTokens || 800 }),
-  });
-  if (!res.ok){
-    const errText = await res.text().catch(()=> '');
-    throw new Error(`[groq] HTTP ${res.status} — ${errText.slice(0,150)}`);
-  }
-  const data = await res.json();
+  const data = await groqPost({ messages: oaMessages, tools, max_tokens: maxTokens || 800 });
   const msg = data?.choices?.[0]?.message;
-  if (msg?.tool_calls?.length){
-    const tc = msg.tool_calls[0];
+  const out = [];
+  if (msg?.content) out.push({ text: msg.content });
+  (msg?.tool_calls||[]).forEach(tc => {
     let args = {};
     try{ args = JSON.parse(tc.function.arguments); }catch(e){}
-    return [{ functionCall: { name: tc.function.name, args } }];
-  }
-  return [{ text: msg?.content || '' }];
+    out.push({ functionCall: { name: tc.function.name, args } });
+  });
+  return out.length ? out : [{ text: '' }];
 }
 
 async function callClaude(system, messages, maxTokens){
@@ -1046,6 +1065,15 @@ let aiContextMode = 'candidato'; // 'candidato' ou 'admin'
 /* --------- Ferramentas que a IA pode executar (só no modo admin) --------- */
 const AI_TOOLS = [{
   functionDeclarations: [
+    {
+      name: 'marcar_situacao_trabalhador',
+      description: 'Marca um trabalhador como demitido (saiu da empresa) ou como trabalhando. As horas dele continuam nos relatórios.',
+      parameters: { type: 'object', properties: {
+        nome_trabalhador: { type: 'string' },
+        demitido: { type: 'boolean', description: 'true = demitido, false = trabalhando' },
+        data_saida: { type: 'string', description: 'Data de saída YYYY-MM-DD, opcional' },
+      }, required: ['nome_trabalhador', 'demitido'] },
+    },
     {
       name: 'renomear_trabalhador',
       description: 'Renomeia um trabalhador já cadastrado no sistema, do cliente ativo.',
@@ -1224,6 +1252,17 @@ function acaoRenomearTrabalhador(nomeAtual, nomeNovo){
   persist('trabalhadores');
   if (['trabalhadores','horas','dashboard'].includes(view)) render();
   return { sucesso:true, mensagem: `Renomeei "${nomeAntigo}" para "${nomeNovo}".` };
+}
+
+function acaoMarcarSituacao(nomeTrab, demitido, dataSaida){
+  const q = String(nomeTrab).toLowerCase();
+  const match = trabalhadoresDoClienteAtivo().find(t => t.nome.toLowerCase().includes(q));
+  if (!match) return { sucesso:false, mensagem: `Não encontrei nenhum trabalhador chamado "${nomeTrab}".` };
+  match.demitido = (demitido === true || demitido === 'true');
+  match.dataSaida = match.demitido ? (dataSaida || '') : '';
+  persist('trabalhadores');
+  if (['trabalhadores','horas','dashboard','relatorioGeral'].includes(view)) render();
+  return { sucesso:true, mensagem: `"${match.nome}" agora está como ${match.demitido ? 'DEMITIDO' + (match.dataSaida ? ' em ' + formatDate(match.dataSaida) : '') : 'TRABALHANDO'}.` };
 }
 
 function acaoCriarTarefa(titulo, data){
@@ -1440,6 +1479,7 @@ function executarAcaoIA(nome, args){
     if (nome === 'remover_empresa' || nome === 'deletar_empresa' || nome === 'excluir_empresa'){
       return { sucesso:false, mensagem: '🚫 Não tenho permissão para remover empresas — essa ação só pode ser feita manualmente por você na aba Empresas.' };
     }
+    if (nome === 'marcar_situacao_trabalhador') return acaoMarcarSituacao(args.nome_trabalhador, args.demitido, args.data_saida);
     if (nome === 'renomear_trabalhador') return acaoRenomearTrabalhador(args.nome_atual, args.nome_novo);
     if (nome === 'criar_trabalhador') return acaoCriarTrabalhador(args.nome, args.cargo, args.nome_empresa, args.contato, args.valor_pago, args.valor_cobrado);
     if (nome === 'remover_trabalhador') return acaoRemoverTrabalhador(args.nome_trabalhador);
@@ -1537,10 +1577,18 @@ function currentAdminContext(){
 
   ctx += `TRABALHADORES E HORAS DO MÊS ATUAL (${formatDate(inicioMes)} a ${formatDate(hojeStr)}):\n`;
   trabsCliente.forEach(t => {
+    const situ = t.demitido ? ` | SITUAÇÃO: DEMITIDO${t.dataSaida ? ' em '+formatDate(t.dataSaida) : ''}` : ' | SITUAÇÃO: trabalhando';
     const horasMes = horasNoPeriodo(t, inicioMes, hojeStr).reduce((a,h)=>a+Number(h.quantidade||0),0);
-    ctx += `- ${t.nome} | empresa: ${empresaNome(t.empresaId)||'sem empresa'} | cargo: ${t.cargo||'—'} | horas no mês: ${horasMes}h | pago: €${t.valorHora||0}/h | cobrado: €${t.valorCobrado||0}/h | IBAN: ${t.iban||'não cadastrado'}\n`;
+    ctx += `- ${t.nome} | empresa: ${empresaNome(t.empresaId)||'sem empresa'} | cargo: ${t.cargo||'—'} | horas no mês: ${horasMes}h | pago: €${t.valorHora||0}/h | cobrado: €${t.valorCobrado||0}/h | IBAN: ${t.iban||'não cadastrado'}${situ}\n`;
   });
   if (trabsCliente.length === 0) ctx += 'nenhum trabalhador cadastrado.\n';
+  ctx += '\nRESUMO POR EMPRESA (trabalhando / demitidos / horas no mês):\n';
+  empresasCliente.forEach(e => {
+    const ts = trabsCliente.filter(t => t.empresaId === e.id);
+    const h = ts.reduce((a,t)=>a+horasNoPeriodo(t, inicioMes, hojeStr).reduce((x,y)=>x+Number(y.quantidade||0),0),0);
+    ctx += `- ${e.nome}: ${ts.filter(t=>!t.demitido).length} trabalhando, ${ts.filter(t=>t.demitido).length} demitidos, ${h}h no mês\n`;
+  });
+  ctx += `Hoje: ${formatDate(hojeStr)}.\n`;
 
   ctx += `\nIMÓVEIS (${imoveisCliente.length}):\n`;
   imoveisCliente.forEach(im => {
@@ -1567,14 +1615,15 @@ function toggleAIChat(){
   document.getElementById('aiPanel').classList.toggle('open', aiChatOpen);
   if (aiChatOpen && aiChatHistory.length === 0){
     const msg = aiContextMode === 'admin'
-      ? 'Olá! Sou o assistente da Zelvora. Posso responder dúvidas, montar resumos de relatório, e também executar ações — tipo renomear um trabalhador, criar um lembrete, ou ajustar um valor. O que você precisa?'
+      ? 'Olá! Sou o assistente da Zelvora. Conheço seus trabalhadores (trabalhando/demitidos), horas, empresas, imóveis e tarefas — e posso agir: registrar horas, marcar demitido, ajustar valores, criar tarefas, gerar relatórios. É só pedir.'
       : 'Olá! Sou o assistente virtual da Zelvora RH Solutions. Posso te ajudar com dúvidas sobre a vaga, o processo seletivo ou o preenchimento da entrevista. O que você quer saber?';
     addAIBubble('bot', msg);
     if (aiContextMode === 'admin'){
       addQuickSuggestions([
-        'Resuma o relatório desse mês',
-        'Cria um lembrete pra pagar o FGTS dia 20',
-        'Tem alguma tarefa atrasada?',
+        '📊 Resuma o mês: horas e valores por empresa',
+        '👷 Quem está trabalhando em cada empresa?',
+        '⚠️ O que está faltando ou atrasado?',
+        '💶 Quanto devo pagar e cobrar este mês?',
       ]);
     }
   }
@@ -1595,11 +1644,24 @@ function addQuickSuggestions(options){
   body.scrollTop = body.scrollHeight;
 }
 
+function aiMarkdown(t){
+  let h = String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  h = h.replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/`([^`]+)`/g,'<code style="background:#eef;padding:1px 5px;border-radius:4px">$1</code>');
+  const linhas = h.split('\n'); let out = '', lista = false;
+  linhas.forEach(l => {
+    const m = l.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)/);
+    if (m){ if(!lista){ out += '<ul style="margin:4px 0 4px 18px;padding:0">'; lista = true; } out += '<li>'+m[1]+'</li>'; }
+    else { if(lista){ out += '</ul>'; lista = false; } out += l.replace(/^#+\s*(.*)/,'<strong>$1</strong>') + '<br>'; }
+  });
+  if (lista) out += '</ul>';
+  return out.replace(/(<br>)+$/,'');
+}
+
 function addAIBubble(role, text){
   const body = document.getElementById('aiPanelBody');
   const div = document.createElement('div');
   div.className = 'ai-msg ' + (role === 'user' ? 'user' : 'bot');
-  div.textContent = text;
+  if (role === 'user') div.textContent = text; else div.innerHTML = aiMarkdown(text);
   body.appendChild(div);
   body.scrollTop = body.scrollHeight;
   return div;
@@ -1728,37 +1790,43 @@ async function sendAIChatMessage(){
   body.scrollTop = body.scrollHeight;
 
   const system = aiContextMode === 'admin'
-    ? `Você é o assistente virtual de negócios da Zelvora RH Solutions, uma consultoria de RH que presta serviços de gestão de mão de obra para empresas clientes (a pessoa vê os dados de um cliente por vez, escolhido nas abas do painel). Você tem acesso aos dados reais abaixo e TEM PERMISSÃO PARA EXECUTAR PRATICAMENTE QUALQUER AÇÃO que o usuário pedir usando as ferramentas disponíveis: criar, editar e remover trabalhadores; criar, editar tarefas (e remover); ajustar valores pagos/cobrados e IBAN; registrar horas trabalhadas; criar e editar empresas (mas NUNCA remover/deletar empresas — essa é a única ação proibida, sempre recuse educadamente se pedirem isso e explique que só o usuário pode fazer manualmente); criar, editar e remover imóveis; criar, editar e remover vagas; e gerar/baixar relatórios em CSV. Você também pode responder perguntas, montar resumos de relatório em texto, calcular totais, e dar sugestões práticas sobre o negócio. Seja proativo: quando o usuário pedir algo de forma vaga (ex: "cria uma lista de tarefas para entrevistar 3 soldadores"), use as ferramentas quantas vezes forem necessárias para completar o pedido inteiro (ex: chame criar_tarefa três vezes). Quando a pessoa anexar uma IMAGEM (ex: comprovante bancário, recibo, documento), analise o conteúdo e, se identificar uma ação a fazer, USE OBRIGATORIAMENTE a ferramenta propor_acao em vez de executar direto — isso mostra a proposta pro usuário confirmar antes de salvar qualquer coisa. Nunca use ferramentas de ação direta quando a informação vier de uma imagem — sempre passe por propor_acao nesse caso. Para pedidos só em texto (sem imagem), execute as ações diretamente. Responda em português, direto ao ponto. Se a pergunta pedir algo que não está nos dados fornecidos nem é uma ação disponível, diga que não tem essa informação e indique em qual aba do painel a pessoa pode encontrar ou cadastrar. Nunca invente números — use somente os dados abaixo.\n\nDADOS ATUAIS:\n${currentAdminContext()}`
+    ? `Você é o assistente virtual de negócios da Zelvora RH Solutions, uma consultoria de RH que presta serviços de gestão de mão de obra para empresas clientes (a pessoa vê os dados de um cliente por vez, escolhido nas abas do painel). Você tem acesso aos dados reais abaixo e TEM PERMISSÃO PARA EXECUTAR PRATICAMENTE QUALQUER AÇÃO que o usuário pedir usando as ferramentas disponíveis: criar, editar e remover trabalhadores; criar, editar tarefas (e remover); ajustar valores pagos/cobrados e IBAN; registrar horas trabalhadas; criar e editar empresas (mas NUNCA remover/deletar empresas — essa é a única ação proibida, sempre recuse educadamente se pedirem isso e explique que só o usuário pode fazer manualmente); criar, editar e remover imóveis; criar, editar e remover vagas; e gerar/baixar relatórios em CSV. Você também pode responder perguntas, montar resumos de relatório em texto, calcular totais, e dar sugestões práticas sobre o negócio. Seja proativo: quando o usuário pedir algo de forma vaga (ex: "cria uma lista de tarefas para entrevistar 3 soldadores"), use as ferramentas quantas vezes forem necessárias para completar o pedido inteiro (ex: chame criar_tarefa três vezes). Quando a pessoa anexar uma IMAGEM (ex: comprovante bancário, recibo, documento), analise o conteúdo e, se identificar uma ação a fazer, USE OBRIGATORIAMENTE a ferramenta propor_acao em vez de executar direto — isso mostra a proposta pro usuário confirmar antes de salvar qualquer coisa. Nunca use ferramentas de ação direta quando a informação vier de uma imagem — sempre passe por propor_acao nesse caso. Para pedidos só em texto (sem imagem), execute as ações diretamente. Use **negrito** e listas curtas para organizar. Quando perguntarem quem está trabalhando ou foi demitido, use o campo SITUAÇÃO dos dados. Para vários pedidos de uma vez, chame as ferramentas quantas vezes precisar. Responda em português, direto ao ponto. Se a pergunta pedir algo que não está nos dados fornecidos nem é uma ação disponível, diga que não tem essa informação e indique em qual aba do painel a pessoa pode encontrar ou cadastrar. Nunca invente números — use somente os dados abaixo.\n\nDADOS ATUAIS:\n${currentAdminContext()}`
     : `Você é o assistente virtual de RH da Zelvora RH Solutions, uma consultoria de RH que presta serviços para a empresa DFNETO (que trabalha com empresas subcontratadas em Murcia, Vigo, Miranda de Ebro, Molina de Segura e Vitoria-Gasteiz, Espanha). Ajude candidatos com dúvidas sobre: a vaga que estão preenchendo, o processo seletivo (Fase 1: triagem automática por especialização e experiência; Fase 2: preenchimento de dados e assinatura digital do contrato, só liberada se aprovado na Fase 1), e como preencher o formulário. Contexto atual do candidato: ${currentVagaContext()} Fase atual: ${typeof candidatePhase !== 'undefined' ? candidatePhase : '—'}. Seja breve (2-4 frases), cordial, em português. Se não souber algo específico da empresa, oriente a pessoa a perguntar ao responsável pelo RH depois. Não invente valores, datas ou políticas que não foram informados.`;
 
   try{
+    await iaPrepararModelos();
     if (aiContextMode === 'admin'){
       const parts = imagemParaEnviar
         ? await callGeminiComImagem(system, aiChatHistory, imagemParaEnviar, 1200)
         : await callGeminiComFerramentas(system, aiChatHistory, 1200);
       typingEl.remove();
 
-      const funcCallPart = parts.find(p => p.functionCall);
-      if (funcCallPart){
-        const { name, args } = funcCallPart.functionCall;
+      const textoParts = parts.filter(p => p.text).map(p => p.text).join('');
+      const calls = parts.filter(p => p.functionCall);
+      if (textoParts && calls.length) addAIBubble('bot', textoParts);
+      const resumos = [];
+      calls.forEach(fc => {
+        const { name, args } = fc.functionCall;
         if (name === 'propor_acao'){
           let argumentos = {};
           try{ argumentos = JSON.parse(args.argumentos_json || '{}'); }catch(e){}
           renderConfirmCard(args.acao, argumentos, args.resumo || 'Confirma essa alteração?');
-          aiChatHistory.push({ role:'assistant', content: `[Proposta: ${args.acao}] ${args.resumo}` });
+          resumos.push(`[Proposta: ${args.acao}] ${args.resumo}`);
         } else {
           const resultado = executarAcaoIA(name, args || {});
           const actionBubble = document.createElement('div');
           actionBubble.className = 'ai-msg action';
-          actionBubble.innerHTML = `<span>${resultado.sucesso ? '⚡' : '⚠️'}</span><span>${resultado.mensagem}</span>`;
+          actionBubble.innerHTML = `<span>${resultado.sucesso ? '✅' : '⚠️'}</span><span>${aiMarkdown(resultado.mensagem)}</span>`;
           document.getElementById('aiPanelBody').appendChild(actionBubble);
           document.getElementById('aiPanelBody').scrollTop = document.getElementById('aiPanelBody').scrollHeight;
-          aiChatHistory.push({ role:'assistant', content: `[Ação executada: ${name}] ${resultado.mensagem}` });
+          resumos.push(`[Ação executada: ${name}] ${resultado.mensagem}`);
         }
+      });
+      if (calls.length){
+        aiChatHistory.push({ role:'assistant', content: (textoParts ? textoParts + ' ' : '') + resumos.join(' ') });
       } else {
-        const text = parts.map(p => p.text || '').join('');
-        addAIBubble('bot', text || 'Desculpa, não consegui responder agora. Tenta de novo em instantes.');
-        aiChatHistory.push({ role:'assistant', content: text });
+        addAIBubble('bot', textoParts || 'Não consegui responder agora. Tenta de novo em instantes.');
+        aiChatHistory.push({ role:'assistant', content: textoParts });
       }
     } else {
       const reply = await callClaude(system, aiChatHistory, 2000);
@@ -1769,7 +1837,10 @@ async function sendAIChatMessage(){
   }catch(e){
     console.error(e);
     typingEl.remove();
-    addAIBubble('bot', 'Erro ao chamar a IA: ' + (e.message || e));
+    const b = addAIBubble('bot', '⚠️ A IA não respondeu agora (internet ou limite das chaves). Toque em "Tentar de novo".');
+    const ultimo = aiChatHistory.length && aiChatHistory[aiChatHistory.length-1].role==='user' ? aiChatHistory.pop().content : null;
+    if (ultimo){ const rb = document.createElement('button'); rb.textContent='🔄 Tentar de novo'; rb.style.cssText='display:block;margin-top:8px;cursor:pointer;border:1px solid var(--line);background:#EEF;border-radius:10px;padding:6px 12px;font-size:12px;'; rb.onclick=()=>{ b.remove(); document.getElementById('aiInput').value=ultimo; sendAIChatMessage(); }; b.appendChild(rb); }
+    window._iaUltimoErro = e.message;
   }
 }
 
